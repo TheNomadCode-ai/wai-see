@@ -34,6 +34,7 @@ class VitrimerDesignApp:
         self.current_data_file = None
         self.current_step = 1
         self.last_traj_xyz = None
+        self.last_times8_xyz = None
         self.worker_thread = None
         self.is_busy = False
         self.activity_job = None
@@ -43,6 +44,7 @@ class VitrimerDesignApp:
         self.parallel_jobs_dir.mkdir(exist_ok=True)
         self.parallel_runner = LocalJobRunner(max_workers=2)
         self.parallel_status_cache = {}
+        self.last_anneal_data = None
 
         self._seed_input_files()
         self._setup_style()
@@ -61,6 +63,11 @@ class VitrimerDesignApp:
         for filename in ["ffield.reax.cho", "colvars.in.txt"]:
             src = self.base_dir / filename
             dst = self.inputs_dir / filename
+            if src.exists() and not dst.exists():
+                shutil.copy2(src, dst)
+
+        for src in self.base_dir.glob("in.reaxff*.txt"):
+            dst = self.inputs_dir / src.name
             if src.exists() and not dst.exists():
                 shutil.copy2(src, dst)
 
@@ -120,6 +127,7 @@ class VitrimerDesignApp:
         self._build_polymer_card(left_col)
         self._build_status_card(right_col)
         self._build_parallel_card(right_col)
+        self._build_anneal_modulus_card(right_col)
 
     def _build_pack_card(self, parent):
         card = ttk.Frame(parent, style="Card.TFrame", padding=16)
@@ -254,8 +262,15 @@ class VitrimerDesignApp:
         self.double_btn = ttk.Button(card, text="Double via Packmol (Prepare Next Step)", command=self.handle_double_and_prepare)
         self.double_btn.grid(row=base_row + 1, column=2, columnspan=2, sticky="ew", pady=(10, 4))
 
-        self.times8_btn = ttk.Button(card, text="Times 8 (Placeholder for future program)", command=self.handle_times8_placeholder)
+        self.times8_btn = ttk.Button(card, text="Run Times 8 (After Step 4)", command=self.handle_times8_placeholder)
         self.times8_btn.grid(row=base_row + 2, column=0, columnspan=4, sticky="ew", pady=(4, 0))
+
+        self.times8_convert_btn = ttk.Button(
+            card,
+            text="Convert Times 8 XYZ to .lammps (VMD)",
+            command=self.handle_convert_times8_to_lammps,
+        )
+        self.times8_convert_btn.grid(row=base_row + 3, column=0, columnspan=4, sticky="ew", pady=(4, 0))
 
         for c in range(4):
             card.columnconfigure(c, weight=1)
@@ -310,6 +325,89 @@ class VitrimerDesignApp:
         card.columnconfigure(1, weight=1)
         card.rowconfigure(4, weight=1)
 
+    def _build_anneal_modulus_card(self, parent):
+        card = ttk.Frame(parent, style="Card.TFrame", padding=16)
+        card.pack(fill="both", expand=True, pady=(10, 0))
+
+        ttk.Label(card, text="5) Annealing + Young's Modulus", style="Head.TLabel").grid(
+            row=0, column=0, columnspan=4, sticky="w", pady=(0, 10)
+        )
+
+        self.anneal_inputs = {
+            "data_file": tk.StringVar(value=""),
+            "force_file": tk.StringVar(value="ffield.reax.cho"),
+            "anneal_in": tk.StringVar(value="in.reaxff (Annealing).txt"),
+            "step": tk.StringVar(value="1"),
+        }
+
+        ttk.Label(card, text="Anneal data.lammps").grid(row=1, column=0, sticky="w", pady=3)
+        self.anneal_data_cb = ttk.Combobox(card, textvariable=self.anneal_inputs["data_file"])
+        self.anneal_data_cb.grid(row=1, column=1, sticky="ew", pady=3, padx=(8, 0))
+
+        ttk.Label(card, text="Anneal force field").grid(row=2, column=0, sticky="w", pady=3)
+        self.anneal_force_cb = ttk.Combobox(card, textvariable=self.anneal_inputs["force_file"])
+        self.anneal_force_cb.grid(row=2, column=1, sticky="ew", pady=3, padx=(8, 0))
+
+        ttk.Label(card, text="Anneal in.reaxff").grid(row=3, column=0, sticky="w", pady=3)
+        self.anneal_in_cb = ttk.Combobox(card, textvariable=self.anneal_inputs["anneal_in"])
+        self.anneal_in_cb.grid(row=3, column=1, sticky="ew", pady=3, padx=(8, 0))
+
+        ttk.Label(card, text="Anneal step").grid(row=4, column=0, sticky="w", pady=3)
+        ttk.Entry(card, textvariable=self.anneal_inputs["step"], width=10).grid(row=4, column=1, sticky="w", pady=3, padx=(8, 0))
+
+        self.run_anneal_btn = ttk.Button(card, text="Run Annealing Step", command=self.handle_run_annealing_step)
+        self.run_anneal_btn.grid(row=1, column=2, columnspan=2, sticky="ew", padx=(10, 0), pady=3)
+
+        self.next_anneal_btn = ttk.Button(card, text="Proceed to Next Annealing Step", command=self.handle_next_annealing_step)
+        self.next_anneal_btn.grid(row=2, column=2, columnspan=2, sticky="ew", padx=(10, 0), pady=3)
+
+        self.refresh_anneal_btn = ttk.Button(card, text="Refresh Annealing Files", command=self._refresh_file_dropdowns)
+        self.refresh_anneal_btn.grid(row=3, column=2, columnspan=2, sticky="ew", padx=(10, 0), pady=3)
+
+        ttk.Separator(card, orient="horizontal").grid(row=5, column=0, columnspan=4, sticky="ew", pady=(10, 10))
+
+        self.modulus_inputs = {
+            "data_file": tk.StringVar(value=""),
+            "force_file": tk.StringVar(value="ffield.reax.cho"),
+            "axis": tk.StringVar(value="X"),
+            "strained_file": tk.StringVar(value="in.reaxff( Strained_X).txt"),
+            "strain_percent": tk.StringVar(value="20"),
+            "initial_lx": tk.StringVar(value="30.897585"),
+            "nsteps": tk.StringVar(value="400000"),
+        }
+
+        ttk.Label(card, text="Modulus data.lammps").grid(row=6, column=0, sticky="w", pady=3)
+        self.modulus_data_cb = ttk.Combobox(card, textvariable=self.modulus_inputs["data_file"])
+        self.modulus_data_cb.grid(row=6, column=1, sticky="ew", pady=3, padx=(8, 0))
+
+        ttk.Label(card, text="Axis (X/Y/Z)").grid(row=7, column=0, sticky="w", pady=3)
+        self.modulus_axis_cb = ttk.Combobox(card, values=["X", "Y", "Z"], state="readonly", textvariable=self.modulus_inputs["axis"])
+        self.modulus_axis_cb.grid(row=7, column=1, sticky="ew", pady=3, padx=(8, 0))
+        self.modulus_axis_cb.bind("<<ComboboxSelected>>", self._on_modulus_axis_changed)
+
+        ttk.Label(card, text="Strained in.reaxff").grid(row=8, column=0, sticky="w", pady=3)
+        self.modulus_strained_cb = ttk.Combobox(card, textvariable=self.modulus_inputs["strained_file"])
+        self.modulus_strained_cb.grid(row=8, column=1, sticky="ew", pady=3, padx=(8, 0))
+
+        ttk.Label(card, text="Force field").grid(row=9, column=0, sticky="w", pady=3)
+        self.modulus_force_cb = ttk.Combobox(card, textvariable=self.modulus_inputs["force_file"])
+        self.modulus_force_cb.grid(row=9, column=1, sticky="ew", pady=3, padx=(8, 0))
+
+        ttk.Label(card, text="Strain %").grid(row=6, column=2, sticky="w", pady=3, padx=(10, 0))
+        ttk.Entry(card, textvariable=self.modulus_inputs["strain_percent"], width=12).grid(row=6, column=3, sticky="ew", pady=3)
+
+        ttk.Label(card, text="Initial Lx").grid(row=7, column=2, sticky="w", pady=3, padx=(10, 0))
+        ttk.Entry(card, textvariable=self.modulus_inputs["initial_lx"], width=12).grid(row=7, column=3, sticky="ew", pady=3)
+
+        ttk.Label(card, text="nsteps (<=2e6)").grid(row=8, column=2, sticky="w", pady=3, padx=(10, 0))
+        ttk.Entry(card, textvariable=self.modulus_inputs["nsteps"], width=12).grid(row=8, column=3, sticky="ew", pady=3)
+
+        self.run_modulus_btn = ttk.Button(card, text="Run Young's Modulus", command=self.handle_run_youngs_modulus)
+        self.run_modulus_btn.grid(row=9, column=2, columnspan=2, sticky="ew", pady=3, padx=(10, 0))
+
+        for c in range(4):
+            card.columnconfigure(c, weight=1)
+
     def _build_floating_avogadro_panel(self):
         self.avogadro_panel = tk.Toplevel(self.root)
         self.avogadro_panel.title("Avogadro")
@@ -354,6 +452,12 @@ class VitrimerDesignApp:
         self._seed_input_files()
         xyz_files = sorted([p.name for p in self.inputs_dir.glob("*.xyz")])
         colvars_files = sorted([p.name for p in self.inputs_dir.glob("*") if p.is_file() and "colvars" in p.name.lower()])
+        force_files = sorted([p.name for p in self.inputs_dir.glob("*") if p.is_file() and "ffield" in p.name.lower()])
+        anneal_in_files = sorted([p.name for p in self.inputs_dir.glob("in.reaxff*") if p.is_file() and "anneal" in p.name.lower()])
+        strained_in_files = sorted([p.name for p in self.inputs_dir.glob("in.reaxff*") if p.is_file() and "strained" in p.name.lower()])
+        output_data_files = sorted([str(p.relative_to(self.base_dir)) for p in self.outputs_dir.rglob("*.lammps") if p.is_file()])
+        local_data_files = sorted([p.name for p in self.base_dir.glob("*.lammps") if p.is_file()])
+        data_file_options = [*output_data_files, *local_data_files]
 
         dgeba_file = "dgeba.orcainp.xyz"
         epoxy_values = [dgeba_file] if dgeba_file in xyz_files else []
@@ -376,6 +480,61 @@ class VitrimerDesignApp:
             elif colvars_files:
                 self.colvars_cb.set(colvars_files[0])
 
+        if hasattr(self, "anneal_data_cb"):
+            self.anneal_data_cb["values"] = data_file_options
+            current = self.anneal_inputs["data_file"].get().strip()
+            if current:
+                self.anneal_data_cb.set(current)
+            elif self.current_data_file and Path(self.current_data_file).exists():
+                current_data_path = Path(self.current_data_file)
+                try:
+                    display_value = str(current_data_path.relative_to(self.base_dir))
+                except ValueError:
+                    display_value = str(current_data_path)
+                self.anneal_data_cb.set(display_value)
+            elif data_file_options:
+                self.anneal_data_cb.set(data_file_options[-1])
+
+            self.anneal_force_cb["values"] = force_files
+            if not self.anneal_inputs["force_file"].get().strip() and force_files:
+                self.anneal_force_cb.set(force_files[0])
+
+            self.anneal_in_cb["values"] = anneal_in_files
+            current_anneal = self.anneal_inputs["anneal_in"].get().strip()
+            if current_anneal:
+                self.anneal_in_cb.set(current_anneal)
+            elif anneal_in_files:
+                self.anneal_in_cb.set(anneal_in_files[0])
+
+        if hasattr(self, "modulus_data_cb"):
+            self.modulus_data_cb["values"] = data_file_options
+            current_mod_data = self.modulus_inputs["data_file"].get().strip()
+            if current_mod_data:
+                self.modulus_data_cb.set(current_mod_data)
+            elif self.last_anneal_data and Path(self.last_anneal_data).exists():
+                anneal_data_path = Path(self.last_anneal_data)
+                try:
+                    display_value = str(anneal_data_path.relative_to(self.base_dir))
+                except ValueError:
+                    display_value = str(anneal_data_path)
+                self.modulus_data_cb.set(display_value)
+            elif self.current_data_file and Path(self.current_data_file).exists():
+                current_data_path = Path(self.current_data_file)
+                try:
+                    display_value = str(current_data_path.relative_to(self.base_dir))
+                except ValueError:
+                    display_value = str(current_data_path)
+                self.modulus_data_cb.set(display_value)
+            elif data_file_options:
+                self.modulus_data_cb.set(data_file_options[-1])
+
+            self.modulus_force_cb["values"] = force_files
+            if not self.modulus_inputs["force_file"].get().strip() and force_files:
+                self.modulus_force_cb.set(force_files[0])
+
+            self.modulus_strained_cb["values"] = strained_in_files
+            self._set_default_strained_file(strained_in_files)
+
     def _set_busy(self, busy: bool, status: str = ""):
         self.is_busy = busy
         controls = [
@@ -384,6 +543,11 @@ class VitrimerDesignApp:
             self.run_poly_btn,
             self.double_btn,
             self.times8_btn,
+            self.times8_convert_btn,
+            self.run_anneal_btn,
+            self.next_anneal_btn,
+            self.refresh_anneal_btn,
+            self.run_modulus_btn,
             self.open_avogadro_btn,
         ]
         if hasattr(self, "parallel_jobs_list"):
@@ -672,6 +836,84 @@ class VitrimerDesignApp:
                 f"Command failed with exit code {code}: {display_cmd}\n\nLast output:\n{tail}\n\nError log: {error_log_path}"
             )
 
+    def _resolve_file_choice(self, selected_value: str):
+        raw = (selected_value or "").strip()
+        if not raw:
+            return None
+        candidate = Path(raw)
+        possible = [candidate, self.base_dir / raw, self.inputs_dir / raw]
+        for path in possible:
+            if path.exists() and path.is_file():
+                return path
+        return None
+
+    def _find_first_output_file(self, folder: Path, patterns):
+        for pattern in patterns:
+            matches = sorted(folder.glob(pattern))
+            for path in matches:
+                if path.is_file():
+                    return path
+        return None
+
+    def _plot_dat_file(self, dat_path: Path, title: str):
+        xs = []
+        ys = []
+        for line in dat_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            parts = line.strip().split()
+            if len(parts) < 2:
+                continue
+            try:
+                x_val = float(parts[0])
+                y_val = float(parts[1])
+            except ValueError:
+                continue
+            xs.append(x_val)
+            ys.append(y_val)
+
+        if not xs:
+            self.log(f"No numeric 2-column data found in {dat_path.name} for plotting.")
+            return
+
+        try:
+            import importlib
+
+            plt = importlib.import_module("matplotlib.pyplot")
+
+            fig, ax = plt.subplots(figsize=(7, 4))
+            ax.plot(xs, ys, color="#1d4ed8", linewidth=1.8)
+            ax.set_title(title)
+            ax.set_xlabel("X")
+            ax.set_ylabel("Y")
+            ax.grid(True, alpha=0.3)
+            fig.tight_layout()
+
+            plot_path = dat_path.with_suffix(".png")
+            fig.savefig(plot_path, dpi=140)
+            plt.close(fig)
+            os.startfile(str(plot_path))
+            self.log(f"Plot generated: {plot_path}")
+        except Exception as exc:
+            self.log(f"Could not auto-plot {dat_path.name}: {exc}")
+
+    def _set_default_strained_file(self, strained_files):
+        axis = self.modulus_inputs["axis"].get().strip().upper()
+        key = f"strained_{axis.lower()}"
+        target = None
+        for name in strained_files:
+            lowered = name.lower().replace(" ", "")
+            if key in lowered:
+                target = name
+                break
+        if target:
+            self.modulus_strained_cb.set(target)
+        elif strained_files and not self.modulus_inputs["strained_file"].get().strip():
+            self.modulus_strained_cb.set(strained_files[0])
+
+    def _on_modulus_axis_changed(self, _event=None):
+        if hasattr(self, "modulus_strained_cb"):
+            strained_files = list(self.modulus_strained_cb["values"])
+            self._set_default_strained_file(strained_files)
+
     def _resolve_colvars_source(self):
         selected_colvars = self.poly_inputs["colvars_file"].get().strip()
         if not selected_colvars:
@@ -934,9 +1176,18 @@ end structure
             b = float(self.box_b.get().strip())
             c = float(self.box_c.get().strip())
 
-            tcl_script = stage_dir / "temp_vmd_script.tcl"
-            tcl_script.write_text(
-                f"""
+            self._convert_xyz_to_lammps_with_vmd(xyz_path, output_file, a, b, c)
+
+            self.current_data_file = output_file
+            self.log(f"LAMMPS file ready: {output_file}")
+
+        self._run_background(task, "Converting XYZ to LAMMPS...")
+
+    def _convert_xyz_to_lammps_with_vmd(self, xyz_path: Path, output_file: Path, a: float, b: float, c: float):
+        stage_dir = output_file.parent
+        tcl_script = stage_dir / "temp_vmd_script.tcl"
+        tcl_script.write_text(
+            f"""
 package require topotools
 mol new {{{xyz_path.as_posix()}}} type xyz waitfor all
 
@@ -954,19 +1205,14 @@ topo writelammpsdata {{{output_file.as_posix()}}} charge
 puts \"LAMMPS file written: {output_file.as_posix()}\"
 quit
 """.strip() + "\n",
-                encoding="utf-8",
-            )
+            encoding="utf-8",
+        )
 
-            self.log("Running VMD conversion to LAMMPS format...")
-            self._run_subprocess(["vmd", "-dispdev", "text", "-e", tcl_script.name], cwd=stage_dir)
+        self.log("Running VMD conversion to LAMMPS format...")
+        self._run_subprocess(["vmd", "-dispdev", "text", "-e", tcl_script.name], cwd=stage_dir)
 
-            if not output_file.exists():
-                raise RuntimeError("VMD finished but LAMMPS output file was not generated.")
-
-            self.current_data_file = output_file
-            self.log(f"LAMMPS file ready: {output_file}")
-
-        self._run_background(task, "Converting XYZ to LAMMPS...")
+        if not output_file.exists():
+            raise RuntimeError("VMD finished but LAMMPS output file was not generated.")
 
     def _write_colvars(self, path: Path):
         epox_O = self.poly_inputs["epox_O"].get().strip()
@@ -1241,11 +1487,234 @@ quit
         self._run_background(task, "Preparing next step with Packmol...")
 
     def handle_times8_placeholder(self):
-        messagebox.showinfo(
-            "Times 8 Placeholder",
-            "Times 8 action is reserved for your future program.\n\n"
-            "This button is already wired in the UI flow and ready to connect once your script is available.",
-        )
+        def task():
+            if self.current_step < 4:
+                raise RuntimeError("Times 8 is available only after completing step 4 polymerization.")
+            if not self.last_traj_xyz or not Path(self.last_traj_xyz).exists():
+                raise RuntimeError("Step 4 trajectory not found. Run polymerization step 4 first.")
+
+            stage_dir = self.outputs_dir / "times8_after_step4"
+            stage_dir.mkdir(parents=True, exist_ok=True)
+
+            box_size = float(self.poly_inputs["packmol_box_step"].get().strip())
+            tolerance = float(self.poly_inputs["packmol_tolerance_step"].get().strip())
+
+            local_traj = stage_dir / "input_traj_step4.xyz"
+            shutil.copy2(self.last_traj_xyz, local_traj)
+
+            packed_xyz = stage_dir / "packed_times8.xyz"
+            packmol_input = stage_dir / "packmol_times8.inp"
+
+            packmol_text = f"""
+tolerance {tolerance}
+filetype xyz
+output {packed_xyz.name}
+
+structure {local_traj.name}
+  number 8
+  inside box 0. 0. 0. {box_size}. {box_size}. {box_size}.
+end structure
+"""
+            packmol_input.write_text(packmol_text.strip() + "\n", encoding="utf-8")
+
+            self.log("Running Packmol times-8 from step 4 trajectory...")
+            self._run_subprocess(f'packmol < "{packmol_input.name}"', cwd=stage_dir, shell=True)
+
+            if not packed_xyz.exists():
+                raise RuntimeError("Times-8 packing failed: packed_times8.xyz was not generated.")
+
+            self.current_packed_xyz = packed_xyz
+            self.last_times8_xyz = packed_xyz
+            self.root.after(0, lambda: self.xyz_var.set(str(packed_xyz)))
+            self.avogadro_path_var.set(str(packed_xyz))
+            self.log(f"Times-8 packed structure generated: {packed_xyz}")
+
+        self._run_background(task, "Running times-8 packing...")
+
+    def handle_convert_times8_to_lammps(self):
+        def task():
+            times8_xyz = self.last_times8_xyz
+            if not times8_xyz or not Path(times8_xyz).exists():
+                default_times8 = self.outputs_dir / "times8_after_step4" / "packed_times8.xyz"
+                if default_times8.exists():
+                    times8_xyz = default_times8
+                else:
+                    raise RuntimeError("Times-8 XYZ not found. Run Times 8 packing first.")
+
+            stage_dir = self.outputs_dir / "times8_after_step4"
+            stage_dir.mkdir(parents=True, exist_ok=True)
+
+            out_name = self.lammps_out_name.get().strip() or "data_times8.lammps"
+            out_name = out_name if out_name.endswith(".lammps") else f"{out_name}.lammps"
+            output_file = stage_dir / out_name
+
+            a = float(self.box_a.get().strip())
+            b = float(self.box_b.get().strip())
+            c = float(self.box_c.get().strip())
+
+            self.log("Converting Times-8 XYZ to LAMMPS using VMD...")
+            self._convert_xyz_to_lammps_with_vmd(Path(times8_xyz), output_file, a, b, c)
+
+            self.current_data_file = output_file
+            self.log(f"Times-8 LAMMPS file ready for annealing: {output_file}")
+            self.root.after(0, self._refresh_file_dropdowns)
+
+        self._run_background(task, "Converting Times-8 XYZ to LAMMPS...")
+
+    def handle_next_annealing_step(self):
+        try:
+            current_step = int(self.anneal_inputs["step"].get().strip())
+            self.anneal_inputs["step"].set(str(current_step + 1))
+            self.log(f"Annealing step advanced to {current_step + 1}.")
+        except ValueError:
+            messagebox.showerror("Invalid step", "Annealing step must be an integer.")
+
+    def handle_run_annealing_step(self):
+        def task():
+            step = int(self.anneal_inputs["step"].get().strip())
+            if step < 1:
+                raise RuntimeError("Annealing step must be >= 1.")
+
+            configured_lammps = self.poly_inputs["lammps_path"].get().strip()
+            lammps_exec = self._resolve_lammps_executable(configured_lammps)
+            if not lammps_exec:
+                raise RuntimeError("LAMMPS executable not found. Configure it in polymerization settings.")
+
+            data_src = self._resolve_file_choice(self.anneal_inputs["data_file"].get())
+            if data_src is None:
+                if self.current_data_file and Path(self.current_data_file).exists():
+                    data_src = Path(self.current_data_file)
+                else:
+                    raise RuntimeError("Select valid annealing data.lammps file.")
+
+            force_src = self._resolve_file_choice(self.anneal_inputs["force_file"].get())
+            if force_src is None:
+                raise RuntimeError("Select valid force field file for annealing.")
+
+            in_src = self._resolve_file_choice(self.anneal_inputs["anneal_in"].get())
+            if in_src is None:
+                raise RuntimeError("Select valid in.reaxff (Annealing) file.")
+
+            stage_dir = self.outputs_dir / f"annealing_step{step}"
+            stage_dir.mkdir(parents=True, exist_ok=True)
+
+            data_copy = stage_dir / "data.lammps"
+            force_copy = stage_dir / force_src.name
+            in_copy = stage_dir / "in.reaxff_annealing.txt"
+            shutil.copy2(data_src, data_copy)
+            shutil.copy2(force_src, force_copy)
+            shutil.copy2(in_src, in_copy)
+
+            self.log(f"Running annealing step {step}...")
+            self._run_subprocess([lammps_exec, "-in", in_copy.name], cwd=stage_dir)
+
+            traj_file = self._find_first_output_file(stage_dir, ["traj.xyz", "Trajectory.XYZ", "*.xyz"])
+            if traj_file is None:
+                raise RuntimeError("Annealing run completed but trajectory xyz file was not found.")
+
+            self.last_traj_xyz = traj_file
+            self._open_in_avogadro(str(traj_file))
+            self.log(f"Annealing trajectory: {traj_file}")
+
+            dat_file = self._find_first_output_file(stage_dir, ["*.dat"])
+            if dat_file is not None:
+                self._plot_dat_file(dat_file, f"Annealing Step {step}")
+            else:
+                self.log("No .dat file found after annealing run.")
+
+            output_lammps = stage_dir / f"data_anneal_step{step}.lammps"
+            a = float(self.box_a.get().strip())
+            b = float(self.box_b.get().strip())
+            c = float(self.box_c.get().strip())
+            self.log("Converting annealing trajectory to LAMMPS data using VMD...")
+            self._convert_xyz_to_lammps_with_vmd(traj_file, output_lammps, a, b, c)
+
+            self.current_data_file = output_lammps
+            self.last_anneal_data = output_lammps
+            self.root.after(0, lambda: self.anneal_inputs["data_file"].set(str(output_lammps.relative_to(self.base_dir))))
+            self.root.after(0, lambda: self.modulus_inputs["data_file"].set(str(output_lammps.relative_to(self.base_dir))))
+            self.log(f"Annealing step {step} complete. Latest data.lammps: {output_lammps}")
+            self.root.after(0, self._refresh_file_dropdowns)
+
+        self._run_background(task, "Running annealing step...")
+
+    def handle_run_youngs_modulus(self):
+        def task():
+            configured_lammps = self.poly_inputs["lammps_path"].get().strip()
+            lammps_exec = self._resolve_lammps_executable(configured_lammps)
+            if not lammps_exec:
+                raise RuntimeError("LAMMPS executable not found. Configure it in polymerization settings.")
+
+            data_src = self._resolve_file_choice(self.modulus_inputs["data_file"].get())
+            if data_src is None:
+                if self.current_data_file and Path(self.current_data_file).exists():
+                    data_src = Path(self.current_data_file)
+                else:
+                    raise RuntimeError("Select valid data.lammps for Young's modulus.")
+
+            force_src = self._resolve_file_choice(self.modulus_inputs["force_file"].get())
+            if force_src is None:
+                raise RuntimeError("Select valid force field file.")
+
+            in_template = self._resolve_file_choice(self.modulus_inputs["strained_file"].get())
+            if in_template is None:
+                raise RuntimeError("Select valid strained input template file.")
+
+            strain_percent = float(self.modulus_inputs["strain_percent"].get().strip())
+            initial_lx = float(self.modulus_inputs["initial_lx"].get().strip())
+            nsteps = int(self.modulus_inputs["nsteps"].get().strip())
+            if nsteps < 1 or nsteps > 2_000_000:
+                raise RuntimeError("nsteps must be between 1 and 2,000,000.")
+
+            delta_lx = initial_lx * (strain_percent / 100.0)
+            axis = self.modulus_inputs["axis"].get().strip().upper() or "X"
+
+            stage_dir = self.outputs_dir / f"youngs_modulus_{axis.lower()}"
+            stage_dir.mkdir(parents=True, exist_ok=True)
+
+            data_copy = stage_dir / "data.lammps"
+            force_copy = stage_dir / force_src.name
+            in_run = stage_dir / f"in.reaxff_strained_{axis.lower()}.txt"
+            shutil.copy2(data_src, data_copy)
+            shutil.copy2(force_src, force_copy)
+
+            text = in_template.read_text(encoding="utf-8")
+            text = re.sub(r"^\s*variable\s+nsteps\s+equal\s+\d+\s*$", f"variable nsteps equal {nsteps}", text, flags=re.MULTILINE)
+            text = re.sub(
+                r"^\s*fix\s+deform\s+all\s+deform\s+1\s+delta\s+0\s+[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?\s+units\s+box\s+remap\s+x\s*$",
+                f"fix deform all deform 1  delta 0 {delta_lx:.6f} units box remap x",
+                text,
+                flags=re.MULTILINE,
+            )
+            text = re.sub(
+                r"#\s*ΔLx\s*=\s*.*?→\s*.*?strain",
+                f"# ΔLx = {delta_lx:.6f} → {strain_percent:.2f}% strain",
+                text,
+            )
+            text = re.sub(
+                r"#\s*Initial\s*Lx\s*=\s*.*",
+                f"# Initial Lx = {initial_lx:.6f}",
+                text,
+            )
+            in_run.write_text(text, encoding="utf-8")
+
+            self.log(f"Running Young's modulus simulation ({axis}-direction)...")
+            self._run_subprocess([lammps_exec, "-in", in_run.name], cwd=stage_dir)
+
+            traj_file = self._find_first_output_file(stage_dir, ["traj.xyz", "Trajectory.XYZ", "*.xyz"])
+            if traj_file is None:
+                raise RuntimeError("Young's modulus run completed but trajectory xyz file was not found.")
+
+            self._open_in_avogadro(str(traj_file))
+            self.log(f"Young's modulus trajectory: {traj_file}")
+
+            dat_file = self._find_first_output_file(stage_dir, ["stress_strain.dat", "*.dat"])
+            if dat_file is not None:
+                self._plot_dat_file(dat_file, f"Stress-Strain ({axis})")
+            else:
+                self.log("No stress-strain .dat file found.")
+
+        self._run_background(task, "Running Young's modulus simulation...")
 
 
 def main():

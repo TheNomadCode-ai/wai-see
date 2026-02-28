@@ -1,0 +1,65 @@
+# ============================================================
+# Tensile Test using ReaxFF with 10% strain (fixed strain calculation)
+# ============================================================
+
+units           real
+atom_style      charge
+boundary        p p p
+
+read_data       polymer.lammps
+
+# ---------------- Force Field ----------------
+pair_style      reaxff NULL
+pair_coeff      * * ffield.reax.cho C H O
+neighbor        2.0 bin
+neigh_modify    every 10 delay 0 check no
+fix qeq all qeq/reax 2 0.0 10.0 1e-6 reaxff
+
+# ---------------- Timestep & Initialization ----------------
+timestep        0.25      # fs
+velocity all create 300 12345 mom yes rot no
+
+# ---------------- Thermo Output ----------------
+thermo_style custom step temp pe lx ly lz pyy
+thermo 1000
+
+# ---------------- Equilibration Before Deformation ----------------
+dump traj all xyz 1000 traj.xyz
+dump_modify traj element C H O
+
+fix 1 all npt temp 300 300 100 x 0.0 0.0 100 z 0.0 0.0 100
+run 2000
+unfix 1
+
+# ---------------- Store initial box length ----------------
+variable tmp equal "ly"
+variable L0 equal ${tmp}
+print "Initial Length, L0: ${L0}"
+
+# ----------------Global virial stress----------------
+
+variable stress_yy equal -pyy*0.000101325   # convert to GPa
+
+# ---------------- Tensile Deformation Parameters ----------------
+variable nsteps equal 400000      # 
+variable strain equal "(ly - v_L0)/v_L0"
+
+# ---------------- Print Stress–Strain Data ----------------
+fix SS all print 1000 "${strain} ${stress_yy}" file stress_strain.dat screen no
+# ---------------- Deformation using FINAL BOX BOUNDARIES ----------------
+# Initial Ly = 36.224426      
+# ΔLx = 7.2448852 → 20% strain
+fix deform all deform 1 y delta 0 7.2448852 units box remap x
+
+# Lateral relaxation for Poisson ratio
+fix relax all npt temp 300 300 100 x 0.0 0.0 100 z 0.0 0.0 100 couple xz
+
+# ---------------- Run Deformation ----------------
+run ${nsteps}
+
+# ---------------- Cleanup ----------------
+unfix deform
+unfix relax
+unfix SS
+
+print "Tensile test with 20% strain completed."
