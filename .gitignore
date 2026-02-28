@@ -1,0 +1,37 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.so
+
+# Virtual environments
+venv/
+.venv/
+env/
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Runtime outputs
+output_files/*
+!output_files/.gitkeep
+!output_files/logs/
+output_files/logs/*
+!output_files/logs/.gitkeep
+
+# Private user inputs (keep hidden from git)
+input_files/*
+!input_files/.gitkeep
+
+# Root-level chemistry input artifacts
+*.xyz
+ffield.reax.cho
+colvars.in.txt
+in.reaxff.txt
+
+# Legacy duplicate working folder with private data
+files/
