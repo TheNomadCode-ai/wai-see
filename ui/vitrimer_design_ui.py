@@ -22,7 +22,7 @@ class VitrimerDesignApp:
         self.root.geometry("1280x820")
         self.root.minsize(1080, 700)
 
-        self.base_dir = Path(__file__).resolve().parent
+        self.base_dir = Path(__file__).resolve().parent.parent
         self.inputs_dir = self.base_dir / "input_files"
         self.outputs_dir = self.base_dir / "output_files"
         self.logs_dir = self.outputs_dir / "logs"
@@ -66,7 +66,7 @@ class VitrimerDesignApp:
             if src.exists() and not dst.exists():
                 shutil.copy2(src, dst)
 
-        for src in self.base_dir.glob("in.reaxff*.txt"):
+        for src in (self.base_dir / "config").glob("in.reaxff*.txt"):
             dst = self.inputs_dir / src.name
             if src.exists() and not dst.exists():
                 shutil.copy2(src, dst)
@@ -370,7 +370,7 @@ class VitrimerDesignApp:
             "data_file": tk.StringVar(value=""),
             "force_file": tk.StringVar(value="ffield.reax.cho"),
             "axis": tk.StringVar(value="X"),
-            "strained_file": tk.StringVar(value="in.reaxff( Strained_X).txt"),
+            "strained_file": tk.StringVar(value="in.reaxff_strained_x.txt"),
             "strain_percent": tk.StringVar(value="20"),
             "initial_lx": tk.StringVar(value="30.897585"),
             "nsteps": tk.StringVar(value="400000"),
