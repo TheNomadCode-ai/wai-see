@@ -12,11 +12,14 @@ A desktop workflow for vitrimer model preparation and polymerization simulation 
 
 ## Project Structure
 
-- `vitrimer_design_ui.py` — main application UI
-- `run_polymerisation_windows.py` — standalone polymerization script
-- `polymer_job_runner.py` — local parallel queue runner
+- `ui/vitrimer_design_ui.py` — main application UI
+- `scripts/run_polymerisation_windows.py` — standalone polymerization script
+- `scripts/polymer_job_runner.py` — local parallel queue runner
+- `scripts/` — pipeline automation scripts (packing, conversion, helpers)
+- `config/` — LAMMPS ReaxFF input configuration files
 - `input_files/` — local private inputs (ignored by git)
 - `output_files/` — generated artifacts and logs (ignored by git)
+- `docs/STRUCTURE.md` — detailed directory layout
 
 ## Requirements
 
@@ -34,7 +37,7 @@ Install and configure externally:
 2. Launch the UI:
 
    ```bash
-   python vitrimer_design_ui.py
+   python ui/vitrimer_design_ui.py
    ```
 
 3. Follow pipeline cards in order:
